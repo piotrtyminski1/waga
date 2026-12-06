@@ -2616,7 +2616,7 @@
         <section class="mito-feature" aria-labelledby="mito-title">
           <div class="mito-feature-head">
             <div>
-              <span class="mito-eyebrow">AEROBIC_ADAPTATION.SYS</span>
+              <span class="mito-eyebrow">AEROBIC_ADAPTATION.SYS // V2</span>
               <h2 id="mito-title">MITOCHONDRIAL_DENSITY</h2>
             </div>
             <div class="mito-score-lockup">
@@ -2647,13 +2647,13 @@
         <details class="scale-panel mito-settings">
           <summary>Jak to działa i ustawienia <span>+</span></summary>
           <div class="scale-content">
-            <p>Forma rośnie dzięki czasowi w strefach tlenowych, regularności i poprawie prędkości przy podobnym tętnie. Po kilku dniach bez treningu pozostaje stabilna, a później stopniowo się rozrzedza. Powrót do wcześniejszego maksimum jest nieco szybszy.</p>
+            <p>MITO v2 szacuje adaptację tlenową na podstawie dawki treningu (czas × intensywność). Każdego dnia szybka i trwała składowa adaptacji stopniowo zanikają (umowne półokresy 14 i 75 dni, udział w maksymalnym wyniku 35% i 65%). Trening uzupełnia obie składowe z malejącymi przyrostami. Krótki trening może nie wystarczyć do podtrzymania formy. Z1–Z5: wagi 0,50 / 1,00 / 1,10 / 1,25 / 1,40. Tempo i masa ciała nie zmieniają wyniku. Cała zapisana historia treningów jest przeliczana, a wykres pokazuje ostatnie maksymalnie 180 dni.</p>
             <form class="mito-settings-form" id="mito-settings-form">
               <label>Początek Z2 · BPM<input id="mito-zone2-low" type="number" min="70" max="210" step="1" value="125"></label>
               <label>Koniec Z2 · BPM<input id="mito-zone2-high" type="number" min="75" max="220" step="1" value="145"></label>
               <button class="save-button" type="submit">Zapisz strefę Z2</button>
             </form>
-            <p class="mito-disclaimer">Mitochondrial Density jest wizualizacją szacowanej adaptacji treningowej na podstawie Twojej aktywności i wydolności. Nie jest pomiarem medycznym ani rzeczywistą liczbą mitochondriów.</p>
+            <p class="mito-disclaimer">MITO Score to umowny wskaźnik adaptacji tlenowej (0–100), nie procent mitochondriów, VO₂max ani pomiar medyczny. Początek historii = 12 pkt, poziom bazowy = 5 pkt. Parametry nie są indywidualnie zwalidowane. Spadek od szczytu odnosi się do punktów ponad poziomem bazowym, nie do wszystkich mitochondriów. Inspiracja: <a href="https://pubmed.ncbi.nlm.nih.gov/6511559/" target="_blank" rel="noopener">Coyle 1984</a>, <a href="https://pubmed.ncbi.nlm.nih.gov/1474078/" target="_blank" rel="noopener">Wibom 1992</a>, <a href="https://pubmed.ncbi.nlm.nih.gov/39390310/" target="_blank" rel="noopener">Mølmen i in. 2025</a>.</p>
           </div>
         </details>
       </section>
@@ -2732,6 +2732,17 @@
     const DAY_MS = 86400000;
     const DEFAULT_SCORE = 12;
     const BASELINE_FLOOR = 5;
+    // MITO v2: heuristic training-adaptation index, not a physiological measurement.
+    // Fast half-life informed by Coyle 1984 (PMID 6511559); slow half-life,
+    // component weights and dose-response constants are illustrative calibration.
+    // Intensity/volume rationale: Mølmen et al. (PMID 39390310).
+    const FAST_CAP = (100 - BASELINE_FLOOR) * 0.35;
+    const SLOW_CAP = (100 - BASELINE_FLOOR) * 0.65;
+    const FAST_HALF_LIFE = 14;
+    const SLOW_HALF_LIFE = 75;
+    const FAST_GAIN_PER_HOUR = 0.16;
+    const SLOW_GAIN_PER_HOUR = 0.045;
+    const ZONE_WEIGHTS = [0.50, 1, 1.10, 1.25, 1.40];
     const MIN_PARTICLES = 120;
     const MAX_PARTICLES = 2000;
     const MIN_VISUAL_DENSITY = MIN_PARTICLES / MAX_PARTICLES;
@@ -2760,6 +2771,7 @@
     }
   
     function number(value) {
+      if (value === null || value === undefined || value === "") return null;
       const parsed = Number(value);
       return Number.isFinite(parsed) ? parsed : null;
     }
@@ -2801,39 +2813,33 @@
   
     function dominantZoneWeight(heartRate, config) {
       const width = Math.max(10, config.zone2High - config.zone2Low);
-      if (heartRate < config.zone2Low) return 0.35;
-      if (heartRate <= config.zone2High) return 1;
-      if (heartRate <= config.zone2High + width * 0.75) return 0.85;
-      if (heartRate <= config.zone2High + width * 1.5) return 0.55;
-      return 0.30;
+      if (heartRate < config.zone2Low) return ZONE_WEIGHTS[0];
+      if (heartRate <= config.zone2High) return ZONE_WEIGHTS[1];
+      if (heartRate <= config.zone2High + width * 0.75) return ZONE_WEIGHTS[2];
+      if (heartRate <= config.zone2High + width * 1.5) return ZONE_WEIGHTS[3];
+      return ZONE_WEIGHTS[4];
     }
-  
+
     function effectiveAerobicMinutes(training, config) {
       const minutes = workoutMinutes(training);
-      if (!(minutes > 0)) return { minutes: 0, confidence: 0, source: "none" };
       const zoneMinutes = [1, 2, 3, 4, 5].map(zone => zoneValue(training, zone));
-      if (zoneMinutes.some(value => value > 0)) {
-        return {
-          minutes: zoneMinutes[0] * 0.35
-            + zoneMinutes[1]
-            + zoneMinutes[2] * 0.85
-            + zoneMinutes[3] * 0.55
-            + zoneMinutes[4] * 0.30,
-          confidence: 1,
-          source: "zones"
-        };
+      const total = zoneMinutes.reduce((sum, value) => sum + value, 0);
+      if (!(minutes > 0) && !(total > 0)) return { minutes: 0, confidence: 0, source: "none" };
+      const duration = minutes > 0 ? minutes : total;
+      const hr = workoutHeartRate(training);
+      // Average HR is only an approximation; actual zone minutes take priority.
+      const estimate = hr > 0 ? dominantZoneWeight(hr, config) : 0.8;
+      if (total > 0) {
+        const scale = Math.min(1, duration / total);
+        const covered = total * scale;
+        const weighted = zoneMinutes.reduce((sum, value, i) => sum + value * ZONE_WEIGHTS[i], 0) * scale;
+        return { minutes: weighted + Math.max(0, duration - covered) * estimate,
+          confidence: covered / duration, source: "zones" };
       }
-      const heartRate = workoutHeartRate(training);
-      if (heartRate > 0) {
-        return {
-          minutes: minutes * dominantZoneWeight(heartRate, config),
-          confidence: 1,
-          source: "average-hr"
-        };
-      }
-      return { minutes: minutes * 0.8, confidence: 0.8, source: "duration" };
+      return { minutes: duration * estimate, confidence: hr > 0 ? 0.7 : 0.5,
+        source: hr > 0 ? "average-hr" : "duration" };
     }
-  
+
     function robustSpeedAtHeartRate(rows, referenceHR) {
       if (rows.length < 5) return null;
       const slopes = [];
@@ -2932,41 +2938,33 @@
       };
     }
   
-    function decayForDay(score, daysSinceLastWorkout) {
-      if (daysSinceLastWorkout <= 4) return score;
-      const rate = daysSinceLastWorkout <= 10 ? 0.995 : daysSinceLastWorkout <= 21 ? 0.990 : 0.985;
-      const excess = Math.max(0, score - BASELINE_FLOOR) * rate;
-      return BASELINE_FLOOR + excess;
+    function adaptationScore(state) {
+      return BASELINE_FLOOR + state.fast + state.slow;
     }
-  
-    function workoutGain(score, historicalMax, training, allTrainings, weights, atDay, config) {
-      const effective = effectiveAerobicMinutes(training, config);
-      if (!(effective.minutes > 0)) {
-        return { gain: 0, effectiveAerobicMinutes: 0, efficiencyFactor: 1 };
-      }
-      const stats = trainingStats(allTrainings.filter(candidate => dayNumber(candidate.date) <= atDay), atDay);
-      const durationFactor = clamp(Math.sqrt(effective.minutes / 45), 0.45, 1.35);
-      const frequencyFactor = clamp(0.90 + stats.workoutsLast7Days * 0.07, 0.90, 1.15);
-      const consistencyFactor = 0.90 + stats.activeWeeksLast28Days * 0.05;
-      const efficiency = efficiencyDetails(allTrainings, weights, atDay, config);
-      const rawGain = 0.75 * durationFactor * frequencyFactor * consistencyFactor * efficiency.factor;
-      const diminishingReturns = 1 - 0.75 * Math.pow(score / 100, 1.4);
-      const retrainingBonus = 1 + clamp((historicalMax - score) / 100, 0, 0.20);
+
+    function decayForDay(state) {
       return {
-        gain: rawGain * diminishingReturns * retrainingBonus,
-        effectiveAerobicMinutes: effective.minutes,
-        confidence: effective.confidence,
-        source: effective.source,
-        durationFactor,
-        frequencyFactor,
-        consistencyFactor,
-        efficiencyFactor: efficiency.factor,
-        efficiencyTrend: efficiency.adjustedTrend,
-        retrainingBonus,
-        ...stats
+        fast: state.fast * Math.pow(2, -1 / FAST_HALF_LIFE),
+        slow: state.slow * Math.pow(2, -1 / SLOW_HALF_LIFE)
       };
     }
-  
+
+    function workoutGain(state, training, config) {
+      const effective = effectiveAerobicMinutes(training, config);
+      const hours = effective.minutes / 60;
+      // Saturating stimulus: zero duration means zero gain; longer sessions
+      // give diminishing returns. No artificial reset or pace/weight multiplier.
+      const fast = (FAST_CAP - state.fast) * -Math.expm1(-FAST_GAIN_PER_HOUR * hours);
+      const slow = (SLOW_CAP - state.slow) * -Math.expm1(-SLOW_GAIN_PER_HOUR * hours);
+      return {
+        state: { fast: clamp(state.fast + fast, 0, FAST_CAP), slow: clamp(state.slow + slow, 0, SLOW_CAP) },
+        gain: fast + slow,
+        effectiveAerobicMinutes: effective.minutes,
+        confidence: effective.confidence,
+        source: effective.source
+      };
+    }
+
     function makeSnapshot(day, score, daysSinceLastWorkout, kind, trainingId, stats) {
       return {
         id: `${dateKey(day)}-${kind}-${trainingId || "daily"}`,
@@ -2983,66 +2981,62 @@
     }
   
     function replay(options) {
-      const config = createConfig(options && options.config);
-      const todayDay = dayNumber(options && options.today);
+      options = options || {};
+      const config = createConfig(options.config);
+      const todayDay = dayNumber(options.today);
       const safeToday = Number.isFinite(todayDay) ? todayDay : dayNumber(new Date().toISOString().slice(0, 10));
-      const allTrainings = (options && options.trainings || [])
-        .filter(training => Number.isFinite(dayNumber(training.date)) && dayNumber(training.date) <= safeToday)
+      const allTrainings = (options.trainings || [])
+        .filter(training => Number.isFinite(dayNumber(training.date)) && dayNumber(training.date) <= safeToday
+          && effectiveAerobicMinutes(training, config).minutes > 0)
         .sort((a, b) => dayNumber(a.date) - dayNumber(b.date) || String(a.recordedAt || "").localeCompare(String(b.recordedAt || "")));
-      const retained = allTrainings.filter(training => dayNumber(training.date) >= safeToday - 179);
-      const firstTrainingDay = retained.length ? dayNumber(retained[0].date) : safeToday;
-      const startDay = Math.max(safeToday - 179, firstTrainingDay);
+      // Replay every recorded workout. Only the displayed/stored snapshots
+      // are limited to 180 days; the adaptation state is never reset there.
+      const startDay = allTrainings.length ? dayNumber(allTrainings[0].date) : safeToday;
+      const visibleStart = Math.max(startDay, safeToday - 179);
       const byDay = new Map();
-      retained.forEach(training => {
+      allTrainings.forEach(training => {
         const day = dayNumber(training.date);
         const dayRows = byDay.get(day) || [];
         dayRows.push(training);
         byDay.set(day, dayRows);
       });
-  
-      let score = clamp(number(options && options.defaultScore) ?? DEFAULT_SCORE, 0, 100);
-      const storedMaxDay = dayNumber(options && options.historicalMaxDate);
-      const canUseStoredMax = Number.isFinite(storedMaxDay) && storedMaxDay < startDay;
-      let historicalMax = canUseStoredMax
-        ? Math.max(score, clamp(number(options && options.historicalMaxMitoScore) ?? score, 0, 100))
-        : score;
-      let historicalMaxDate = canUseStoredMax ? dateKey(storedMaxDay) : dateKey(startDay);
+      const initial = clamp(number(options.defaultScore) ?? DEFAULT_SCORE, BASELINE_FLOOR, 100) - BASELINE_FLOOR;
+      let state = { fast: initial * 0.35, slow: initial * 0.65 };
+      let historicalMax = adaptationScore(state);
+      let historicalMaxDate = dateKey(startDay);
       let lastWorkoutDay = null;
       let lastGain = null;
+      let recent = [];
       const snapshots = [];
-  
+
+      function snapshot(day, kind, trainingId) {
+        const stats = trainingStats(recent, day);
+        const daysSince = lastWorkoutDay === null ? null : day - lastWorkoutDay;
+        return { ...makeSnapshot(day, adaptationScore(state), daysSince, kind, trainingId, stats),
+          fastAdaptation: state.fast, slowAdaptation: state.slow, modelVersion: 2 };
+      }
+
       for (let day = startDay; day <= safeToday; day += 1) {
-        const daysSinceLastWorkout = lastWorkoutDay === null ? null : day - lastWorkoutDay;
-        if (daysSinceLastWorkout !== null) score = decayForDay(score, daysSinceLastWorkout);
+        if (day > startDay) state = decayForDay(state);
         const dayTrainings = byDay.get(day) || [];
+        recent = recent.filter(training => dayNumber(training.date) >= day - 27).concat(dayTrainings);
         dayTrainings.forEach(training => {
-          const details = workoutGain(score, historicalMax, training, retained, options.weights || [], day, config);
-          score = clamp(score + details.gain, 0, 100);
+          const details = workoutGain(state, training, config);
+          state = details.state;
           if (details.gain > 0) lastWorkoutDay = day;
-          if (score > historicalMax) {
-            historicalMax = score;
+          if (adaptationScore(state) > historicalMax) {
+            historicalMax = adaptationScore(state);
             historicalMaxDate = dateKey(day);
           }
           lastGain = { ...details, trainingId: training.id || null, date: dateKey(day) };
-          const stats = trainingStats(retained.filter(candidate => dayNumber(candidate.date) <= day), day);
-          snapshots.push(makeSnapshot(day, score, 0, "workout", training.id, stats));
+          if (day >= visibleStart) snapshots.push(snapshot(day, "workout", training.id));
         });
-        const finalDaysSince = lastWorkoutDay === null ? null : day - lastWorkoutDay;
-        const stats = trainingStats(retained.filter(candidate => dayNumber(candidate.date) <= day), day);
-        snapshots.push(makeSnapshot(day, score, finalDaysSince, "daily", null, stats));
+        if (day >= visibleStart) snapshots.push(snapshot(day, "daily", null));
       }
-  
-      const current = snapshots[snapshots.length - 1] || makeSnapshot(
-        safeToday,
-        score,
-        null,
-        "daily",
-        null,
-        trainingStats([], safeToday)
-      );
+      const current = snapshots[snapshots.length - 1];
       return { current, snapshots, historicalMaxMitoScore: historicalMax, historicalMaxDate, lastGain, config };
     }
-  
+
     function interpolateSnapshot(from, to, amount) {
       const t = clamp(amount, 0, 1);
       const keys = ["mitoScore", "visualDensity", "particleCount", "internalComplexity", "coherence", "cristaeDensity", "decayLevel"];
@@ -5426,23 +5420,19 @@
         }
         const width = 360;
         const height = 128;
-        const left = 16;
+        const left = 28;
         const right = 16;
         const top = 14;
         const bottom = 105;
-        const values = snapshots.map(snapshot => snapshot.mitoScore);
-        const rawMin = Math.min(...values);
-        const rawMax = Math.max(...values);
-        const spread = Math.max(5, rawMax - rawMin);
-        const min = Math.max(0, rawMin - spread * 0.18);
-        const max = Math.min(100, rawMax + spread * 0.18);
+        const min = 0;
+        const max = 100;
         const xAt = position => left + (snapshots.length === 1 ? (width - left - right) / 2 : position / (snapshots.length - 1) * (width - left - right));
         const yAt = score => top + ((max - score) / Math.max(1, max - min)) * (bottom - top);
         const line = snapshots.map((snapshot, index) => `${index ? "L" : "M"}${xAt(index).toFixed(2)} ${yAt(snapshot.mitoScore).toFixed(2)}`).join(" ");
         const area = `${line} L${xAt(snapshots.length - 1).toFixed(2)} ${bottom} L${xAt(0).toFixed(2)} ${bottom} Z`;
         timeline.innerHTML = `
           <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
-            ${[0, .5, 1].map(amount => `<line class="mito-timeline-grid" x1="${left}" y1="${top + amount * (bottom - top)}" x2="${width - right}" y2="${top + amount * (bottom - top)}"></line>`).join("")}
+            ${[0, .5, 1].map(amount => `<line class="mito-timeline-grid" x1="${left}" y1="${top + amount * (bottom - top)}" x2="${width - right}" y2="${top + amount * (bottom - top)}"></line><text class="mito-timeline-label" x="${left - 4}" y="${top + amount * (bottom - top) + 3}" text-anchor="end">${Math.round(100 * (1 - amount))}</text>`).join("")}
             <path class="mito-timeline-area" d="${area}"></path>
             <path class="mito-timeline-line" d="${line}"></path>
             <line class="mito-timeline-cursor" data-mito-cursor x1="${xAt(snapshots.length - 1)}" y1="${top}" x2="${xAt(snapshots.length - 1)}" y2="${bottom}"></line>
@@ -5530,13 +5520,14 @@
         $("#mito-zone2-low").value = replay.config.zone2Low;
         $("#mito-zone2-high").value = replay.config.zone2High;
         const lastGain = replay.lastGain;
-        if (current.daysSinceLastWorkout > 4) {
-          $("#mito-update-note").textContent = `${current.daysSinceLastWorkout} dni od treningu · struktura rozrzedza się łagodnie, bez utraty bazowego poziomu.`;
-        } else if (lastGain && lastGain.gain > 0) {
-          $("#mito-update-note").textContent = `Ostatni bodziec +${format1(lastGain.gain)} · ${Math.round(lastGain.effectiveAerobicMinutes)} efektywnych minut aerobowych.`;
-        } else {
-          $("#mito-update-note").textContent = "Każdy regularny trening tlenowy zagęszcza tę samą strukturę.";
-        }
+        const floor = window.MitoDensity.constants.BASELINE_FLOOR;
+        const peak = replay.historicalMaxMitoScore;
+        const lost = peak > floor ? clamp((peak - current.mitoScore) / (peak - floor) * 100, 0, 100) : 0;
+        const peakNote = `Szczyt ${format1(peak)} · utrata przyrostu wg modelu: ${format1(lost)}%.`;
+        const stimulus = lastGain
+          ? `${current.daysSinceLastWorkout} dni od treningu · ostatni bodziec +${format1(lastGain.gain)} pkt.`
+          : "Brak zapisanych treningów.";
+        $("#mito-update-note").textContent = `${stimulus} ${peakNote}`;
 
         if (!mitoRenderer || mitoRendererSeed !== replay.config.particleSeed) {
           if (mitoRenderer) mitoRenderer.destroy();
