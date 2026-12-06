@@ -1907,14 +1907,18 @@
     }
 
     .training-form-star {
+      width: 12px;
+      height: 12px;
+      display: inline-block;
+      vertical-align: middle;
+      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .8));
+    }
+
+    .training-bpm-value > .training-form-star {
       position: absolute;
       top: 50%;
       left: calc(100% + 2px);
-      width: 12px;
-      height: 12px;
-      display: block;
       pointer-events: none;
-      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .8));
       transform: translateY(-50%);
     }
 
@@ -4999,6 +5003,16 @@
         return `<span class="l4-cross${extraClass ? ` ${extraClass}` : ""}" role="img" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"></span>`;
       }
 
+      function animatedStarMarkup(label, title = label) {
+        return `
+          <span class="training-form-star" role="img" aria-label="${escapeHtml(label)}" title="${escapeHtml(title)}">
+            <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+              <path class="training-form-star-shape" d="M12 1.8l3.04 6.16 6.8.99-4.92 4.79 1.16 6.77L12 17.31l-6.08 3.2 1.16-6.77-4.92-4.79 6.8-.99L12 1.8z"></path>
+              <circle class="training-form-star-glint" cx="8.3" cy="7.4" r="1.45"></circle>
+            </svg>
+          </span>`;
+      }
+
       function renderWeightTable() {
         closeL4Swipe();
         const rows = challengeRows();
@@ -5058,6 +5072,7 @@
           if (Number.isFinite(averageWeight)) comparisonAverage = averageWeight;
         }
 
+        let lowestWeightBand = Math.floor(BASE_WEIGHT);
         $("#weight-table").innerHTML = `
           <table class="weight-history-table${tableColorsEnabled ? " show-all-colors" : ""}">
             <colgroup>
@@ -5066,6 +5081,12 @@
             </colgroup>
             <thead><tr><th class="rolling-window-col" aria-label="Ostatnie 7 dni"></th><th>#</th><th>Data</th><th aria-label="Status dnia"></th><th>OVR</th><th>Kcal</th><th>Waga</th><th>Różnica</th><th>Śr. tyg.</th><th>Roz. tyg.</th><th>FF/S</th></tr></thead>
             <tbody>${rows.map((entry, index) => {
+              const weightBand = Number.isFinite(entry.weight) ? Math.floor(entry.weight) : lowestWeightBand;
+              let dayLabel = index + 1;
+              if (weightBand < lowestWeightBand) {
+                lowestWeightBand = weightBand;
+                dayLabel = animatedStarMarkup(`Dzień ${index + 1} · pierwszy pomiar poniżej ${weightBand + 1} kg`);
+              }
               const previousWeight = index > 0 ? rows[index - 1].weight : null;
               const delta = Number.isFinite(entry.weight) && Number.isFinite(previousWeight) ? entry.weight - previousWeight : null;
               const scoreDate = entry.date === todayKey() && entry.date !== activeStatDateKey()
@@ -5126,7 +5147,7 @@
               return `${weekSummary}<tr data-l4-date="${entry.date}"${rowClasses ? ` class="${rowClasses}"` : ""}>
                 ${index < rollingWindowStart ? '<td class="rolling-window-spacer"></td>' : ""}
                 ${index === rollingWindowStart ? `<td class="rolling-window-cell" rowspan="${rollingWindowRowspan}"><svg viewBox="0 0 10 100" preserveAspectRatio="none" aria-hidden="true"><line class="rolling-window-line" x1="5" y1="0" x2="5" y2="100"></line></svg></td>` : ""}
-                <td>${index + 1}</td>
+                <td>${dayLabel}</td>
                 <td class="date-cell"${l4Title ? ` title="${escapeHtml(l4Title)}"` : ""}>${formatDate(entry.date)}</td>
                 <td class="markers-cell"><span class="training-markers">${trainingMarkers}</span></td>
                 <td class="ovr-cell"><span class="ovr-pill ${dailyTier.className}" title="${dailyTier.label} karta · OVR ${dailyScore.overall}">${dailyScore.overall}</span></td>
@@ -5279,13 +5300,10 @@
             .slice(Math.max(0, index - 2), index)
             .some(entry => qualifiesForConsistency(entry) && Math.abs(entry.pace - current.pace) < .001);
         };
-        const consistencyStarMarkup = `
-          <span class="training-form-star" role="img" aria-label="Powtórzone tempo przy tętnie poniżej 135 i treningu co najmniej 60 minut" title="Powtórzone tempo w 3 ostatnich treningach: BPM poniżej 135, minimum 60 min">
-            <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
-              <path class="training-form-star-shape" d="M12 1.8l3.04 6.16 6.8.99-4.92 4.79 1.16 6.77L12 17.31l-6.08 3.2 1.16-6.77-4.92-4.79 6.8-.99L12 1.8z"></path>
-              <circle class="training-form-star-glint" cx="8.3" cy="7.4" r="1.45"></circle>
-            </svg>
-          </span>`;
+        const consistencyStarMarkup = animatedStarMarkup(
+          "Powtórzone tempo przy tętnie poniżej 135 i treningu co najmniej 60 minut",
+          "Powtórzone tempo w 3 ostatnich treningach: BPM poniżej 135, minimum 60 min"
+        );
         $("#training-table").innerHTML = rows.length ? `
           <table class="training-table">
             <colgroup><col style="width:7%"><col style="width:16%"><col style="width:16%"><col style="width:20%"><col style="width:15%"><col style="width:17%"><col style="width:9%"></colgroup>
